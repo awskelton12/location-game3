@@ -211,6 +211,51 @@
             0%, 50% { opacity: 1; }
             51%, 100% { opacity: 0.3; }
         }
+
+        /* Camera styles */
+        .camera-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            margin: 20px auto;
+        }
+
+        #video {
+            width: 100%;
+            border-radius: 10px;
+            background: #000;
+        }
+
+        #canvas {
+            display: none;
+        }
+
+        .camera-button {
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            background: white;
+            border: 5px solid #667eea;
+            margin: 20px auto;
+            cursor: pointer;
+            transition: transform 0.2s;
+        }
+
+        .camera-button:hover {
+            transform: scale(1.1);
+        }
+
+        .camera-button:active {
+            transform: scale(0.95);
+        }
+
+        .captured-photo {
+            width: 100%;
+            max-width: 400px;
+            border-radius: 10px;
+            margin: 20px auto;
+            display: block;
+        }
     </style>
 </head>
 <body>
@@ -258,6 +303,21 @@
             </div>
         </div>
 
+        <div id="cameraScreen" class="hidden">
+            <h2 style="color: #667eea; margin-bottom: 20px;">📸 Take a Photo!</h2>
+            <p style="margin-bottom: 20px; color: #666;">
+                Capture a photo to complete the challenge
+            </p>
+            
+            <div class="camera-container">
+                <video id="video" autoplay playsinline></video>
+                <canvas id="canvas"></canvas>
+            </div>
+            
+            <div class="camera-button" id="captureBtn"></div>
+            <p style="font-size: 0.9em; color: #666;">Tap the circle to take a photo</p>
+        </div>
+
         <div id="victoryScreen" class="hidden">
             <div class="victory">🎉 Well Done! 🎉</div>
             <div class="info-box" style="margin-top: 30px;">
@@ -266,6 +326,7 @@
                 </p>
                 <p style="margin-top: 15px; color: #666;" id="completionTime"></p>
             </div>
+            <img id="finalPhoto" class="captured-photo hidden" alt="Your photo">
             <button id="playAgainBtn" style="margin-top: 20px;">Play Again</button>
         </div>
     </div>
@@ -288,10 +349,14 @@
         let watchId = null;
         let gameStartTime = null;
         let timerInterval = null;
+        let arrowUpdateInterval = null;
         let hasArrived = false;
+        let currentPosition = null;
+        let currentBearing = 0;
 
         const startScreen = document.getElementById('startScreen');
         const gameScreen = document.getElementById('gameScreen');
+        const cameraScreen = document.getElementById('cameraScreen');
         const victoryScreen = document.getElementById('victoryScreen');
         const startBtn = document.getElementById('startBtn');
         const playAgainBtn = document.getElementById('playAgainBtn');
@@ -301,11 +366,16 @@
         const accuracyEl = document.getElementById('accuracy');
         const completionTimeEl = document.getElementById('completionTime');
         const arrowEl = document.getElementById('arrow');
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const captureBtn = document.getElementById('captureBtn');
+        const finalPhoto = document.getElementById('finalPhoto');
 
         // Audio variables
         let audioContext = null;
         let beepInterval = null;
         let currentHeading = 0;
+        let capturedPhotoData = null;
 
         // Calculate distance between two coordinates using Haversine formula
         function calculateDistance(lat1, lon1, lat2, lon2) {
@@ -336,6 +406,24 @@
             const bearing = (θ * 180 / Math.PI + 360) % 360; // Convert to degrees
 
             return bearing;
+        }
+
+        // Update arrow rotation - called every 0.5 seconds
+        function updateArrow() {
+            if (!currentPosition) return;
+
+            const userLat = currentPosition.coords.latitude;
+            const userLon = currentPosition.coords.longitude;
+
+            currentBearing = calculateBearing(
+                userLat, userLon,
+                TARGET_LOCATION.lat, TARGET_LOCATION.lng
+            );
+
+            // Rotate arrow to point towards target
+            // bearing is absolute direction, subtract current heading to get relative direction
+            const relativeAngle = currentBearing - currentHeading;
+            arrowEl.style.transform = `rotate(${relativeAngle}deg)`;
         }
 
         // Create beep sound using Web Audio API
@@ -456,6 +544,8 @@
         }
 
         function updateLocation(position) {
+            currentPosition = position; // Store for arrow updates
+            
             const userLat = position.coords.latitude;
             const userLon = position.coords.longitude;
             const accuracy = position.coords.accuracy;
@@ -465,24 +555,8 @@
                 TARGET_LOCATION.lat, TARGET_LOCATION.lng
             );
 
-            const bearing = calculateBearing(
-                userLat, userLon,
-                TARGET_LOCATION.lat, TARGET_LOCATION.lng
-            );
-
             distanceEl.innerHTML = `<span class="distance-value">${formatDistance(distance)}</span>`;
             accuracyEl.textContent = `Location accuracy: ±${Math.round(accuracy)}m`;
-
-            // Update arrow direction
-            // We need to account for device heading if available
-            if (position.coords.heading !== null && position.coords.heading !== undefined) {
-                currentHeading = position.coords.heading;
-            }
-            
-            // Rotate arrow to point towards target
-            // bearing is absolute direction, subtract current heading to get relative direction
-            const relativeAngle = bearing - currentHeading;
-            arrowEl.style.transform = `rotate(${relativeAngle}deg)`;
 
             // Update beeping sound based on distance
             updateBeeping(distance);
@@ -491,7 +565,7 @@
             if (distance <= ARRIVAL_THRESHOLD && !hasArrived) {
                 hasArrived = true;
                 stopBeeping();
-                endGame(true);
+                showCameraScreen();
             } else if (distance <= 100) {
                 statusEl.textContent = "You're very close! 🎯";
                 statusEl.className = "status success";
@@ -545,7 +619,10 @@
                     timerInterval = setInterval(updateTimer, 1000);
                     updateTimer();
 
-                    // Start watching position with heading if available
+                    // Start arrow update interval (every 0.5 seconds)
+                    arrowUpdateInterval = setInterval(updateArrow, 500);
+
+                    // Start watching position
                     watchId = navigator.geolocation.watchPosition(
                         updateLocation,
                         handleLocationError,
@@ -585,7 +662,8 @@
             }
         }
 
-        function endGame(victory) {
+        // Show camera screen
+        async function showCameraScreen() {
             // Stop tracking
             if (watchId) {
                 navigator.geolocation.clearWatch(watchId);
@@ -598,6 +676,70 @@
                 timerInterval = null;
             }
 
+            // Stop arrow updates
+            if (arrowUpdateInterval) {
+                clearInterval(arrowUpdateInterval);
+                arrowUpdateInterval = null;
+            }
+
+            // Remove orientation listener
+            window.removeEventListener('deviceorientation', handleOrientation);
+
+            gameScreen.classList.add('hidden');
+            cameraScreen.classList.remove('hidden');
+
+            // Start camera
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment' } // Use back camera on mobile
+                });
+                video.srcObject = stream;
+            } catch (err) {
+                alert('Could not access camera: ' + err.message);
+                // Skip to victory screen if camera fails
+                endGame(true);
+            }
+        }
+
+        // Capture photo
+        captureBtn.addEventListener('click', () => {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0);
+            
+            // Get photo data
+            capturedPhotoData = canvas.toDataURL('image/jpeg');
+            
+            // Stop camera
+            const stream = video.srcObject;
+            if (stream) {
+                const tracks = stream.getTracks();
+                tracks.forEach(track => track.stop());
+            }
+            
+            // Show victory screen
+            endGame(true);
+        });
+
+        function endGame(victory) {
+            // Stop tracking if still running
+            if (watchId) {
+                navigator.geolocation.clearWatch(watchId);
+                watchId = null;
+            }
+
+            // Stop timer
+            if (timerInterval) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+            }
+
+            // Stop arrow updates
+            if (arrowUpdateInterval) {
+                clearInterval(arrowUpdateInterval);
+                arrowUpdateInterval = null;
+            }
+
             // Stop beeping
             stopBeeping();
 
@@ -605,11 +747,19 @@
             window.removeEventListener('deviceorientation', handleOrientation);
 
             gameScreen.classList.add('hidden');
+            cameraScreen.classList.add('hidden');
 
             if (victory) {
                 const elapsed = Date.now() - gameStartTime;
                 const timeUsed = formatTime(elapsed);
                 completionTimeEl.textContent = `Completed in ${timeUsed}`;
+                
+                // Show captured photo if available
+                if (capturedPhotoData) {
+                    finalPhoto.src = capturedPhotoData;
+                    finalPhoto.classList.remove('hidden');
+                }
+                
                 victoryScreen.classList.remove('hidden');
             } else {
                 statusEl.textContent = "Time's up! ⏰ Better luck next time!";
@@ -636,6 +786,9 @@
             accuracyEl.textContent = "";
             arrowEl.style.transform = 'rotate(0deg)';
             currentHeading = 0;
+            currentPosition = null;
+            capturedPhotoData = null;
+            finalPhoto.classList.add('hidden');
         }
 
         startBtn.addEventListener('click', startGame);
@@ -649,8 +802,18 @@
             if (timerInterval) {
                 clearInterval(timerInterval);
             }
+            if (arrowUpdateInterval) {
+                clearInterval(arrowUpdateInterval);
+            }
             stopBeeping();
             window.removeEventListener('deviceorientation', handleOrientation);
+            
+            // Stop camera if running
+            const stream = video.srcObject;
+            if (stream) {
+                const tracks = stream.getTracks();
+                tracks.forEach(track => track.stop());
+            }
         });
     </script>
 </body>
