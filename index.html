@@ -154,6 +154,63 @@
             color: #666;
             margin-top: 10px;
         }
+
+        .arrow-container {
+            margin: 30px 0;
+            position: relative;
+            height: 150px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .arrow {
+            width: 0;
+            height: 0;
+            border-left: 30px solid transparent;
+            border-right: 30px solid transparent;
+            border-bottom: 80px solid #667eea;
+            position: relative;
+            transition: transform 0.3s ease;
+            filter: drop-shadow(0 4px 6px rgba(0,0,0,0.1));
+        }
+
+        .arrow::after {
+            content: '';
+            position: absolute;
+            bottom: -80px;
+            left: -20px;
+            width: 40px;
+            height: 30px;
+            background: #667eea;
+        }
+
+        .compass-text {
+            position: absolute;
+            font-size: 0.9em;
+            color: #666;
+            font-weight: bold;
+        }
+
+        .compass-n { top: 0; }
+        .compass-s { bottom: 0; }
+        .compass-e { right: 20px; top: 50%; transform: translateY(-50%); }
+        .compass-w { left: 20px; top: 50%; transform: translateY(-50%); }
+
+        .sound-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            background: #28a745;
+            border-radius: 50%;
+            margin-left: 10px;
+            animation: blink 1s infinite;
+        }
+
+        @keyframes blink {
+            0%, 50% { opacity: 1; }
+            51%, 100% { opacity: 0.3; }
+        }
     </style>
 </head>
 <body>
@@ -184,6 +241,14 @@
 
             <div class="distance" id="distance">
                 <span class="distance-value">Calculating...</span>
+            </div>
+
+            <div class="arrow-container">
+                <div class="compass-text compass-n">N</div>
+                <div class="compass-text compass-s">S</div>
+                <div class="compass-text compass-e">E</div>
+                <div class="compass-text compass-w">W</div>
+                <div class="arrow" id="arrow"></div>
             </div>
 
             <div class="accuracy" id="accuracy"></div>
@@ -235,6 +300,12 @@
         const statusEl = document.getElementById('status');
         const accuracyEl = document.getElementById('accuracy');
         const completionTimeEl = document.getElementById('completionTime');
+        const arrowEl = document.getElementById('arrow');
+
+        // Audio variables
+        let audioContext = null;
+        let beepInterval = null;
+        let currentHeading = 0;
 
         // Calculate distance between two coordinates using Haversine formula
         function calculateDistance(lat1, lon1, lat2, lon2) {
@@ -250,6 +321,106 @@
             const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
 
             return R * c; // Distance in meters
+        }
+
+        // Calculate bearing from point A to point B
+        function calculateBearing(lat1, lon1, lat2, lon2) {
+            const φ1 = lat1 * Math.PI / 180;
+            const φ2 = lat2 * Math.PI / 180;
+            const Δλ = (lon2 - lon1) * Math.PI / 180;
+
+            const y = Math.sin(Δλ) * Math.cos(φ2);
+            const x = Math.cos(φ1) * Math.sin(φ2) -
+                    Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+            const θ = Math.atan2(y, x);
+            const bearing = (θ * 180 / Math.PI + 360) % 360; // Convert to degrees
+
+            return bearing;
+        }
+
+        // Create beep sound using Web Audio API
+        function playBeep(duration, frequency, volume) {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.frequency.value = frequency;
+            oscillator.type = 'sine';
+
+            gainNode.gain.setValueAtTime(volume, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + duration);
+
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + duration);
+        }
+
+        // Calculate beep parameters based on distance
+        function getBeepParams(distance) {
+            let interval, volume, frequency;
+
+            if (distance < 10) {
+                interval = 200;  // Very fast beeping
+                volume = 0.5;
+                frequency = 1200;
+            } else if (distance < 25) {
+                interval = 400;
+                volume = 0.4;
+                frequency = 1000;
+            } else if (distance < 50) {
+                interval = 700;
+                volume = 0.3;
+                frequency = 900;
+            } else if (distance < 100) {
+                interval = 1000;
+                volume = 0.25;
+                frequency = 800;
+            } else if (distance < 250) {
+                interval = 1500;
+                volume = 0.2;
+                frequency = 700;
+            } else if (distance < 500) {
+                interval = 2000;
+                volume = 0.15;
+                frequency = 600;
+            } else {
+                interval = 3000;
+                volume = 0.1;
+                frequency = 500;
+            }
+
+            return { interval, volume, frequency };
+        }
+
+        // Start or update beeping based on distance
+        function updateBeeping(distance) {
+            const params = getBeepParams(distance);
+
+            // Clear existing interval
+            if (beepInterval) {
+                clearInterval(beepInterval);
+            }
+
+            // Start new beeping pattern
+            beepInterval = setInterval(() => {
+                playBeep(0.1, params.frequency, params.volume);
+            }, params.interval);
+
+            // Play immediate beep
+            playBeep(0.1, params.frequency, params.volume);
+        }
+
+        // Stop all beeping
+        function stopBeeping() {
+            if (beepInterval) {
+                clearInterval(beepInterval);
+                beepInterval = null;
+            }
         }
 
         function formatDistance(meters) {
@@ -294,12 +465,32 @@
                 TARGET_LOCATION.lat, TARGET_LOCATION.lng
             );
 
+            const bearing = calculateBearing(
+                userLat, userLon,
+                TARGET_LOCATION.lat, TARGET_LOCATION.lng
+            );
+
             distanceEl.innerHTML = `<span class="distance-value">${formatDistance(distance)}</span>`;
             accuracyEl.textContent = `Location accuracy: ±${Math.round(accuracy)}m`;
+
+            // Update arrow direction
+            // We need to account for device heading if available
+            if (position.coords.heading !== null && position.coords.heading !== undefined) {
+                currentHeading = position.coords.heading;
+            }
+            
+            // Rotate arrow to point towards target
+            // bearing is absolute direction, subtract current heading to get relative direction
+            const relativeAngle = bearing - currentHeading;
+            arrowEl.style.transform = `rotate(${relativeAngle}deg)`;
+
+            // Update beeping sound based on distance
+            updateBeeping(distance);
 
             // Check if arrived
             if (distance <= ARRIVAL_THRESHOLD && !hasArrived) {
                 hasArrived = true;
+                stopBeeping();
                 endGame(true);
             } else if (distance <= 100) {
                 statusEl.textContent = "You're very close! 🎯";
@@ -345,11 +536,16 @@
                     gameStartTime = Date.now();
                     hasArrived = false;
 
+                    // Initialize audio context on user interaction
+                    if (!audioContext) {
+                        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                    }
+
                     // Start timer
                     timerInterval = setInterval(updateTimer, 1000);
                     updateTimer();
 
-                    // Start watching position
+                    // Start watching position with heading if available
                     watchId = navigator.geolocation.watchPosition(
                         updateLocation,
                         handleLocationError,
@@ -359,6 +555,11 @@
                             timeout: 5000
                         }
                     );
+
+                    // Try to get device orientation for compass heading
+                    if (window.DeviceOrientationEvent) {
+                        window.addEventListener('deviceorientation', handleOrientation);
+                    }
 
                     // Initial location update
                     updateLocation(position);
@@ -373,6 +574,17 @@
             );
         }
 
+        // Handle device orientation for compass
+        function handleOrientation(event) {
+            if (event.alpha !== null) {
+                // alpha is the compass heading
+                currentHeading = event.alpha;
+            } else if (event.webkitCompassHeading !== undefined) {
+                // iOS devices
+                currentHeading = event.webkitCompassHeading;
+            }
+        }
+
         function endGame(victory) {
             // Stop tracking
             if (watchId) {
@@ -385,6 +597,12 @@
                 clearInterval(timerInterval);
                 timerInterval = null;
             }
+
+            // Stop beeping
+            stopBeeping();
+
+            // Remove orientation listener
+            window.removeEventListener('deviceorientation', handleOrientation);
 
             gameScreen.classList.add('hidden');
 
@@ -407,6 +625,7 @@
         }
 
         function resetGame() {
+            stopBeeping();
             victoryScreen.classList.add('hidden');
             startScreen.classList.remove('hidden');
             timerEl.textContent = "20:00";
@@ -415,6 +634,8 @@
             statusEl.textContent = "Tracking your location...";
             statusEl.className = "status info";
             accuracyEl.textContent = "";
+            arrowEl.style.transform = 'rotate(0deg)';
+            currentHeading = 0;
         }
 
         startBtn.addEventListener('click', startGame);
@@ -428,6 +649,8 @@
             if (timerInterval) {
                 clearInterval(timerInterval);
             }
+            stopBeeping();
+            window.removeEventListener('deviceorientation', handleOrientation);
         });
     </script>
 </body>
